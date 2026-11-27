@@ -1,0 +1,193 @@
+'' =================================================================================================
+''
+''   File....... sun_bench.spin2
+''   Purpose.... Bench characterization: stream timestamped readings of 3 test sensors + reference
+''   Author..... Stephen M Moraco
+''   E-mail..... stephen@ironsheep.biz
+''   Started.... 26 NOV 2026
+''   Updated.... 26 NOV 2026
+''
+'' =================================================================================================
+
+{ Usage notes:
+
+    Reads the three test sockets (P0-P2) and the fixed reference sensor (P3) once every
+    ROW_PERIOD_MS for RUN_SECONDS, timestamps each sample from the RTC (UTC), and streams the
+    results over debug() for capture on the host. Every reading carries its raw GIO, VIO and pin
+    counts as well as microvolts, so curves can be refit later from the raw log.
+
+    Before each run, set the RUN SETUP constants: which sensor sits in which socket (the gain
+    test swaps them), and the load resistor fitted.
+
+    Output lines (debug() groups digits with "_", so a host parser strips underscores):
+      BENCH_HDR version=V clkfreq=F load_ohms=R samples=S period_ms=P rows=N
+      BENCH_CHANNEL index,pin,sensor_id,role               one per channel; role test|reference
+      BENCH_ROW row,year,month,day,hour,minute,second,elapsed_ms,osc_stopped
+      BENCH_CH row,index,microvolts,gio,vio,pin            one per channel, after its BENCH_ROW
+      BENCH_ERROR <reason>
+      END_SESSION
+
+    A host joins each BENCH_CH line to its BENCH_ROW by the row number. elapsed_ms orders samples
+    within one RTC second. osc_stopped=1 means the RTC lost time; treat that run's times as bad.
+
+    Build (from src/):  pnut-ts -d sun_bench.spin2
+}
+
+CON ' ---- Timing ----
+
+    _clkfreq        = 320_000_000                   ' project clock
+
+CON ' ---- Run Setup (edit before each run) ----
+
+    ' Sensor ID marked on the part in each socket; the gain test swaps parts between sockets
+    SENSOR_ID_A     = 1
+    SENSOR_ID_B     = 2
+    SENSOR_ID_C     = 3
+    SENSOR_ID_REF   = 4
+
+    LOAD_OHMS       = 220                           ' load resistor fitted on every channel
+    RUN_SECONDS     = 60                            ' how long to stream before ending the session
+
+CON ' ---- Channels and Pins ----
+
+    ' Channel index, in the order every row reports them:
+    '  CH_A   - 0, test socket A (P0)
+    '  CH_B   - 1, test socket B (P1)
+    '  CH_C   - 2, test socket C (P2)
+    '  CH_REF - 3, reference sensor, fixed facing the Sun (P3)
+    '  CHANNEL_COUNT - 4, the number of channels
+    #0, CH_A, CH_B, CH_C, CH_REF, CHANNEL_COUNT
+
+    SOCKET_A_PIN    = 0
+    SOCKET_B_PIN    = 1
+    SOCKET_C_PIN    = 2
+    REFERENCE_PIN   = 3                             ' P0-P3 share one silicon VIO/GIO group
+
+    RTC_SCL         = 16                            ' RTC add-on in the P16..P23 header (base + 0)
+    RTC_SDA         = 17                            ' base + 1
+
+CON ' ---- Sampling ----
+
+    SAMPLES_PER_SOURCE = 64                         ' conversions averaged per GIO, VIO and pin read
+    ROW_PERIOD_MS   = 1_000                         ' one row per second; waitct limits this to 6.7 s at 320 MHz
+    MS_PER_SECOND   = 1_000
+    ROW_COUNT       = RUN_SECONDS * MS_PER_SECOND / ROW_PERIOD_MS
+    FIRST_ROW       = 1
+
+    ' pnut-term-ts stops logging when it sees the end marker and was seen to cut off the line
+    ' before it, so the host is given this long to log the last result line first
+    END_MARKER_DELAY_MS = 200
+
+    FLAG_SET_DIGIT  = 1                             ' how a TRUE flag prints for the host parser
+    FLAG_CLEAR_DIGIT = 0                            ' how a FALSE flag prints
+
+OBJ ' ---- Objects ----
+
+    adc : "sun_adc"
+    rtc : "sun_rtc"
+    ver : "sun_version"
+
+DAT ' ---- Channel Table ----
+
+    ' Pin and sensor ID of each channel, indexed by CH_A .. CH_REF
+    channelPins     BYTE    SOCKET_A_PIN, SOCKET_B_PIN, SOCKET_C_PIN, REFERENCE_PIN
+    sensorIds       BYTE    SENSOR_ID_A, SENSOR_ID_B, SENSOR_ID_C, SENSOR_ID_REF
+
+PUB main() | rowNum, nextRowCt
+'' Stream ROW_COUNT timestamped readings of every channel, then end the session.
+''
+
+' Local Variables:
+' @local rowNum - Number of the row being taken, from FIRST_ROW
+' @local nextRowCt - System counter value at which the next row is due
+
+    if rtc.start(RTC_SCL, RTC_SDA) == rtc.SUCCESS
+        show_header()
+        nextRowCt := getct()
+        repeat rowNum from FIRST_ROW to ROW_COUNT
+            show_row(rowNum)
+            nextRowCt += clkfreq / MS_PER_SECOND * ROW_PERIOD_MS
+            waitct(nextRowCt)                       ' a fixed schedule, so rows do not drift
+    else
+        debug("BENCH_ERROR no ACK from PCF8523, SCL P", udec_(RTC_SCL), " SDA P", udec_(RTC_SDA), "; rows need RTC timestamps")
+
+    waitms(END_MARKER_DELAY_MS)
+    debug("END_SESSION")
+
+PRI show_header() | chanIdx
+' Print the run's setup, then one line per channel naming its pin, sensor and role.
+'
+
+' Local Variables:
+' @local chanIdx - Index of the channel being described
+
+    debug("BENCH_HDR version=", zstr_(ver.version_string()), " clkfreq=", udec_(clkfreq), " load_ohms=", udec_(LOAD_OHMS), " samples=", udec_(SAMPLES_PER_SOURCE), " period_ms=", udec_(ROW_PERIOD_MS), " rows=", udec_(ROW_COUNT))
+    repeat chanIdx from CH_A to CH_REF
+        if chanIdx == CH_REF
+            debug("BENCH_CHANNEL ", udec_(chanIdx), ",", udec_(channelPins[chanIdx]), ",", udec_(sensorIds[chanIdx]), ",reference")
+        else
+            debug("BENCH_CHANNEL ", udec_(chanIdx), ",", udec_(channelPins[chanIdx]), ",", udec_(sensorIds[chanIdx]), ",test")
+
+PRI show_row(rowNum) | year, month, day, hour, minute, second, bOscStopped, chanIdx, microVolts, gioReading, vioReading, pinReading
+' Timestamp one row from the RTC, then read and print every channel.
+'
+' @param rowNum - Number of the row being taken, from FIRST_ROW
+
+' Local Variables:
+' @local year - Year, 2000..2099
+' @local month - Month, 1..12
+' @local day - Day of month, 1..31
+' @local hour - Hour, 0..23
+' @local minute - Minute, 0..59
+' @local second - Second, 0..59
+' @local bOscStopped - TRUE if the oscillator stopped since the time was last set (time suspect)
+' @local chanIdx - Index of the channel being read
+' @local microVolts - Pin voltage in microvolts
+' @local gioReading - Averaged raw ADC reading with the input switched to GIO
+' @local vioReading - Averaged raw ADC reading with the input switched to VIO
+' @local pinReading - Averaged raw ADC reading of the pin at 1x
+
+    year, month, day, hour, minute, second, bOscStopped := rtc.read_time()
+    debug("BENCH_ROW ", udec_(rowNum), ",", udec_(year), ",", udec_(month), ",", udec_(day), ",", udec_(hour), ",", udec_(minute), ",", udec_(second), ",", udec_(getms()), ",", udec_(flag_digit(bOscStopped)))
+
+    repeat chanIdx from CH_A to CH_REF
+        microVolts, gioReading, vioReading, pinReading := adc.read_uv(channelPins[chanIdx], SAMPLES_PER_SOURCE)
+        debug("BENCH_CH ", udec_(rowNum), ",", udec_(chanIdx), ",", sdec_(microVolts), ",", udec_(gioReading), ",", udec_(vioReading), ",", udec_(pinReading))
+
+PRI flag_digit(bFlag) : flagDigit
+' Map a TRUE/FALSE flag to the digit the host parser expects.
+'
+' @param bFlag - TRUE or FALSE
+' @returns flagDigit - FLAG_SET_DIGIT for TRUE, FLAG_CLEAR_DIGIT for FALSE
+
+    flagDigit := FLAG_CLEAR_DIGIT
+    if bFlag == TRUE
+        flagDigit := FLAG_SET_DIGIT
+
+CON ' ---- License ----
+
+{{
+ -----------------------------------------------------------------------------------------------
+  MIT License
+
+  Copyright (c) 2026 Iron Sheep Productions, LLC
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+ -----------------------------------------------------------------------------------------------
+}}
