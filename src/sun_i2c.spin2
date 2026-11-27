@@ -1,0 +1,187 @@
+'' =================================================================================================
+''
+''   File....... sun_i2c.spin2
+''   Purpose.... Minimal Spin2 I2C bus master (about 100 kHz) for the P2 Sun Sensor RTC
+''   Author..... Stephen M Moraco
+''   E-mail..... stephen@ironsheep.biz
+''   Started.... 26 NOV 2026
+''   Updated.... 26 NOV 2026
+''
+'' =================================================================================================
+
+{ Usage notes:
+
+    Open-drain emulation: the P2 has no pull-up resistors. Each bus line is set to drive high
+    through a resistive drive strength (PULLUP_MODE) and low at full strength, with DIR held
+    high. Releasing a line (writing 1) leaves it at the resistive high, so a slave can still
+    pull it low; writing 0 drives it low. The pin's IN bit reports the real line level either
+    way.
+
+    P_HIGH_15K is used so the bus also works when an add-on board carries its own pull-ups.
+    With no board pull-ups, 15 kOhm on a short bus still meets the 100 kHz rise-time limit.
+
+    Usage:
+      1. setup(sclPin, sdaPin) once
+      2. start(), then write() the address and register bytes
+      3. read() data bytes, sending ACK for all but the last (NAK)
+      4. stop()
+}
+
+CON ' ---- Acknowledge Bits ----
+  {Spin2_Doc_CON}
+    ' The bus acknowledge bit, sent by whichever side received the byte:
+    '  ACK - 0, the byte was accepted (a reading master: send another)
+    '  NAK - 1, the byte was refused (a reading master: that was the last)
+    ACK             = 0
+    NAK             = 1
+
+CON ' ---- Bus Timing and Framing ----
+
+    PULLUP_MODE     = P_HIGH_15K                    ' resistive high drive acting as the pull-up
+    HALF_BIT_US     = 5                             ' 5 us half period -> about 100 kHz
+    STRETCH_LIMIT   = 1_000                         ' polls of SCL while a slave stretches the clock
+    BITS_PER_BYTE   = 8
+    MSB_ALIGN_SHIFT = 24                            ' moves bit 7 of a byte to bit 31 for rotating out
+    BUS_CLEAR_CLOCKS = 9                            ' clocks that release a slave stuck mid-byte
+    ONE_BIT         = 1                             ' bits moved per clock on a serial line
+    LSB_MASK        = 1                             ' selects bit 0, the bit on the wire
+
+VAR ' ---- Bus Pins ----
+
+    long  sclPin
+    long  sdaPin
+
+PUB null()
+'' Mark this object as not a top-level program.
+''
+
+PUB setup(sclPinNum, sdaPinNum)
+'' Claim the two bus pins, release both lines high, and clear a bus a slave may be holding.
+''
+'' @param sclPinNum - P2 pin wired to SCL
+'' @param sdaPinNum - P2 pin wired to SDA
+
+    sclPin, sdaPin := sclPinNum, sdaPinNum
+
+    pinclear(sclPin)
+    pinclear(sdaPin)
+    wrpin(sclPin, PULLUP_MODE)
+    wrpin(sdaPin, PULLUP_MODE)
+    pinhigh(sclPin)                                 ' DIR high, released (resistive high)
+    pinhigh(sdaPin)
+    waitus(HALF_BIT_US)
+
+    ' a slave interrupted mid-byte can hold SDA low: clock it out, then STOP
+    repeat BUS_CLEAR_CLOCKS
+        if pinread(sdaPin)
+            quit
+        pinlow(sclPin)
+        waitus(HALF_BIT_US)
+        scl_release()
+        waitus(HALF_BIT_US)
+    stop()
+
+PUB start()
+'' Issue a START (or repeated START) condition.
+''
+
+    pinhigh(sdaPin)
+    scl_release()
+    waitus(HALF_BIT_US)
+    pinlow(sdaPin)
+    waitus(HALF_BIT_US)
+    pinlow(sclPin)
+
+PUB stop()
+'' Issue a STOP condition, leaving both lines released.
+''
+
+    pinlow(sdaPin)
+    waitus(HALF_BIT_US)
+    scl_release()
+    waitus(HALF_BIT_US)
+    pinhigh(sdaPin)
+    waitus(HALF_BIT_US)
+
+PUB write(txByte) : ackBit
+'' Send one byte, most significant bit first, and return the slave's acknowledge bit.
+''
+'' @param txByte - Byte to send (bits 7..0)
+'' @returns ackBit - ACK if the slave accepted the byte, NAK if it did not
+
+    ackBit := NAK
+    txByte <<= MSB_ALIGN_SHIFT
+    repeat BITS_PER_BYTE
+        pinwrite(sdaPin, (txByte rol= ONE_BIT) & LSB_MASK)
+        waitus(HALF_BIT_US)
+        scl_release()
+        waitus(HALF_BIT_US)
+        pinlow(sclPin)
+
+    pinhigh(sdaPin)                                 ' release SDA for the slave's acknowledge
+    waitus(HALF_BIT_US)
+    scl_release()
+    ackBit := pinread(sdaPin)
+    waitus(HALF_BIT_US)
+    pinlow(sclPin)
+
+PUB read(ackToSend) : rxByte
+'' Receive one byte, most significant bit first, then send the given acknowledge bit.
+''
+'' @param ackToSend - ACK to request another byte, NAK after the last byte
+'' @returns rxByte - Byte received (bits 7..0)
+
+    rxByte := 0
+    pinhigh(sdaPin)                                 ' release SDA so the slave can drive it
+    repeat BITS_PER_BYTE
+        waitus(HALF_BIT_US)
+        scl_release()
+        rxByte := (rxByte << ONE_BIT) | pinread(sdaPin)
+        waitus(HALF_BIT_US)
+        pinlow(sclPin)
+
+    pinwrite(sdaPin, ackToSend)
+    waitus(HALF_BIT_US)
+    scl_release()
+    waitus(HALF_BIT_US)
+    pinlow(sclPin)
+    pinhigh(sdaPin)
+
+PRI scl_release() | pollCount
+' Release SCL high and wait, within STRETCH_LIMIT polls, while a slave stretches the clock.
+'
+
+' Local Variables:
+' @local pollCount - SCL polls made while waiting for the line to rise
+
+    pollCount := 0
+    pinhigh(sclPin)
+    repeat until pinread(sclPin) or ++pollCount > STRETCH_LIMIT
+
+CON ' ---- License ----
+
+{{
+ -----------------------------------------------------------------------------------------------
+  MIT License
+
+  Copyright (c) 2026 Stephen M Moraco
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+ -----------------------------------------------------------------------------------------------
+}}

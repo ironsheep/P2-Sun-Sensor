@@ -1,0 +1,158 @@
+'' =================================================================================================
+''
+''   File....... sun_adc.spin2
+''   Purpose.... Ratiometric single-pin ADC reader for the P2 Sun Sensor photodiode channels
+''   Author..... Stephen M Moraco
+''   E-mail..... stephen@ironsheep.biz
+''   Started.... 26 NOV 2026
+''   Updated.... 26 NOV 2026
+''
+'' =================================================================================================
+
+{ Method (the P2 single-pin instrumentation ADC, application note P2AN001):
+
+    The pin's sigma-delta ADC is read three ways through the same path: with its input switched
+    to GIO (the pin group's ground), to VIO (the pin group's supply), and to the pin itself at
+    1x. The ratio (pin - GIO) / (VIO - GIO) cancels the ADC's offset and gain drift with supply
+    and temperature. Scaling that ratio by VIO_UV gives microvolts.
+
+    Notes:
+      -- Mode is P_ADC (%11000) with SINC2 sampling (X[5:4] = %00), so each sample is a complete
+         conversion in hardware; no software differencing is needed.
+      -- The gain ranges above 1x are centred near 1.64 V and cannot read ground-referenced
+         signals, so the pin is always read at 1x.
+      -- The pin is reconfigured with DIR low for each source switch (a smart pin is configured
+         while held in reset), then the first DISCARD_SAMPLES conversions are thrown away while
+         the front end and filter settle.
+      -- The per-pin absolute offset (up to about 9 mV) is NOT removed by this method; subtract a
+         dark reading taken on the same pin.
+      -- VIO_UV is the nominal VIO. The result is exactly proportional to the pin group's real
+         VIO, so for absolute work calibrate the scale against a meter once.
+
+    Usage:
+      microVolts, gioReading, vioReading, pinReading := adc.read_uv(adcPin, sampleCount)
+}
+
+CON ' ---- ADC Sources ----
+  {Spin2_Doc_CON}
+    ' Input a reading is taken from, for read_source():
+    '  SRC_GIO - 0, the pin group's ground (GIO), the ratio's zero
+    '  SRC_VIO - 1, the pin group's supply (VIO), the ratio's full scale
+    '  SRC_PIN - 2, the pin itself at 1x gain
+    #0, SRC_GIO, SRC_VIO, SRC_PIN
+
+CON ' ---- Conversion Settings ----
+
+    VIO_UV          = 3_300_000                     ' nominal VIO in microvolts (the ratio's full scale)
+
+    ' WXPIN value: X[5:4] = %00 SINC2 sampling, X[3:0] = %1101 -> 8,192-clock period, 14-bit samples
+    ADC_X_SINC2     = %00_1101
+
+    DISCARD_SAMPLES = 3                             ' conversions dropped after each source switch
+    MIN_SAMPLES     = 1                             ' a reading averages at least one conversion
+
+PUB null()
+'' Mark this object as not a top-level program.
+''
+
+PUB read_uv(adcPin, sampleCount) : microVolts, gioReading, vioReading, pinReading
+'' Read one pin ratiometrically and return its voltage plus the three averaged raw readings.
+''
+'' @param adcPin - P2 pin wired to the photodiode load node
+'' @param sampleCount - Conversions averaged for each source (at least MIN_SAMPLES)
+'' @returns microVolts - Pin voltage in microvolts (negative if the pin reads below GIO)
+'' @returns gioReading - Averaged raw ADC reading with the input switched to GIO
+'' @returns vioReading - Averaged raw ADC reading with the input switched to VIO
+'' @returns pinReading - Averaged raw ADC reading of the pin at 1x
+
+    gioReading := read_source(adcPin, SRC_GIO, sampleCount)
+    vioReading := read_source(adcPin, SRC_VIO, sampleCount)
+    pinReading := read_source(adcPin, SRC_PIN, sampleCount)
+    microVolts := ratio_to_uv(pinReading, gioReading, vioReading)
+
+PUB ratio_to_uv(pinReading, gioReading, vioReading) : microVolts | spanCounts, pinCounts
+'' Convert averaged raw readings to microvolts: (pin - GIO) / (VIO - GIO) * VIO_UV.
+''
+'' @param pinReading - Averaged raw ADC reading of the pin at 1x
+'' @param gioReading - Averaged raw ADC reading with the input switched to GIO
+'' @param vioReading - Averaged raw ADC reading with the input switched to VIO
+'' @returns microVolts - Pin voltage in microvolts; 0 when the GIO-to-VIO span is not positive
+
+' Local Variables:
+' @local spanCounts - ADC counts from GIO to VIO, the ratio's full scale
+' @local pinCounts - ADC counts from GIO to the pin
+
+    microVolts := 0
+    spanCounts := vioReading - gioReading
+    if spanCounts > 0
+        pinCounts := pinReading - gioReading
+        if pinCounts >= 0
+            microVolts := muldiv64(pinCounts, VIO_UV, spanCounts)
+        else
+            microVolts := -muldiv64(-pinCounts, VIO_UV, spanCounts)
+
+PUB read_source(adcPin, adcSource, sampleCount) : avgReading | adcMode, sampleSum
+'' Switch the pin's ADC input to one source, let it settle, and return the average conversion.
+''
+'' @param adcPin - P2 pin wired to the photodiode load node
+'' @param adcSource - SRC_GIO, SRC_VIO or SRC_PIN
+'' @param sampleCount - Conversions averaged for each source (at least MIN_SAMPLES)
+'' @returns avgReading - Mean raw conversion value
+
+' Local Variables:
+' @local adcMode - WRPIN mode selecting the requested source
+' @local sampleSum - Running total of the conversions averaged
+
+    case adcSource
+        SRC_GIO:    adcMode := P_ADC | P_ADC_GIO
+        SRC_VIO:    adcMode := P_ADC | P_ADC_VIO
+        other:      adcMode := P_ADC | P_ADC_1X
+
+    pinstart(adcPin, adcMode, ADC_X_SINC2, 0)       ' DIR low, WRPIN, WXPIN, WYPIN, DIR high
+
+    repeat DISCARD_SAMPLES
+        next_conversion(adcPin)
+
+    sampleCount #>= MIN_SAMPLES
+    sampleSum := 0
+    repeat sampleCount
+        sampleSum += next_conversion(adcPin)
+
+    avgReading := sampleSum / sampleCount
+
+PRI next_conversion(adcPin) : conversion
+' Wait for the pin's IN flag (conversion complete) and read the result, acknowledging the pin.
+'
+' @param adcPin - P2 pin wired to the photodiode load node
+' @returns conversion - The completed conversion (Z), with RDPIN's C flag removed
+
+    repeat until pinread(adcPin)
+    conversion := rdpin(adcPin) & POSX              ' Spin2 RDPIN puts C in bit 31; keep Z only
+
+CON ' ---- License ----
+
+{{
+ -----------------------------------------------------------------------------------------------
+  MIT License
+
+  Copyright (c) 2026 Stephen M Moraco
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+ -----------------------------------------------------------------------------------------------
+}}

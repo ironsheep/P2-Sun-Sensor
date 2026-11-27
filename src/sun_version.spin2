@@ -1,0 +1,68 @@
+'' =================================================================================================
+''
+''   File....... sun_version.spin2
+''   Purpose.... The one place the P2 Sun Sensor firmware version is recorded
+''   Author..... Stephen M Moraco
+''   E-mail..... stephen@ironsheep.biz
+''   Started.... 26 NOV 2026
+''   Updated.... 26 NOV 2026
+''
+'' =================================================================================================
+
+{ Usage notes:
+
+    Every top-level program prints this version at startup, and the loggers write it into each
+    file's header, so any log can be traced to the firmware that produced it. Git tags and
+    CHANGELOG headings mirror VERSION_MAJOR.VERSION_MINOR.VERSION_PATCH, and host tools read
+    the constants from this file.
+}
+
+CON ' ---- Firmware Version ----
+  {Spin2_Doc_CON}
+    VERSION_MAJOR   = 0
+    VERSION_MINOR   = 1
+    VERSION_PATCH   = 0
+
+DAT ' ---- Version Text ----
+
+    ' "major.minor.patch" for debug() and log headers; keep in step with the constants above
+    versionText     BYTE    "0.1.0", 0
+
+PUB null()
+'' Mark this object as not a top-level program.
+''
+
+PUB version_string() : pVersion
+'' Return the firmware version as a zero-terminated "major.minor.patch" string.
+''
+'' @returns pVersion - Hub address of the version string
+
+    pVersion := @versionText
+
+CON ' ---- License ----
+
+{{
+ -----------------------------------------------------------------------------------------------
+  MIT License
+
+  Copyright (c) 2026 Stephen M Moraco
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+ -----------------------------------------------------------------------------------------------
+}}

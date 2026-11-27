@@ -1,0 +1,134 @@
+'' =================================================================================================
+''
+''   File....... rtc_set_time.spin2
+''   Purpose.... Utility: set the P2 RTC Add-on Board (PCF8523) to UTC, or just read it back
+''   Author..... Stephen M Moraco
+''   E-mail..... stephen@ironsheep.biz
+''   Started.... 26 NOV 2026
+''   Updated.... 26 NOV 2026
+''
+'' =================================================================================================
+
+{ Usage notes:
+
+    Normally run through tools/rtc_set_time.py, which writes the target UTC time into the
+    generated rtc_set_values.spin2, compiles this file, downloads it, and checks the result
+    against the host clock.
+
+    Build by hand (from src/):
+      pnut-ts -d rtc_set_time.spin2                     sets the clock to rtc_set_values' time
+      pnut-ts -d -D RTC_READ_ONLY rtc_set_time.spin2    only reads the clock (drift check)
+
+    Output lines the host script parses (flags print as 1 for set, 0 for clear):
+      RTC_BEFORE yyyy-mm-dd hh:mm:ss os=N    the clock as found (os=1: it had stopped)
+      RTC_NOW yyyy-mm-dd hh:mm:ss os=N       the clock after setting (or as read, read-only)
+      RTC_BATT backup=N switched=N low=N     battery switch-over state
+      RTC_ERROR <reason>                     the RTC did not answer
+}
+
+CON ' ---- Timing ----
+
+    _clkfreq        = 320_000_000                   ' project clock
+
+CON ' ---- Pins and Output ----
+
+    RTC_SCL         = 16                            ' RTC add-on in the P16..P23 header (base + 0)
+    RTC_SDA         = 17                            ' base + 1
+
+    ' pnut-term-ts stops logging when it sees the end marker and was seen to cut off the line
+    ' before it, so the host is given this long to log the last result line first
+    END_MARKER_DELAY_MS = 200
+
+    FLAG_SET_DIGIT  = 1                             ' how a TRUE flag prints for the host parser
+    FLAG_CLEAR_DIGIT = 0                            ' how a FALSE flag prints
+
+OBJ ' ---- Objects ----
+
+    rtc  : "sun_rtc"
+    when : "rtc_set_values"                         ' generated: target UTC time constants
+    ver  : "sun_version"
+
+PUB main()
+'' Report the RTC's time, set it to the generated target time (unless RTC_READ_ONLY), and report again.
+''
+
+    debug("rtc_set_time v", zstr_(ver.version_string()))
+    if rtc.start(RTC_SCL, RTC_SDA) == rtc.SUCCESS
+        show_time(string("RTC_BEFORE"))
+#ifndef RTC_READ_ONLY
+        rtc.set_time(when.YEAR, when.MONTH, when.DAY, when.HOUR, when.MINUTE, when.SECOND)
+#endif
+        show_time(string("RTC_NOW"))
+        show_battery()
+    else
+        debug("RTC_ERROR no ACK from PCF8523, SCL P", udec_(RTC_SCL), " SDA P", udec_(RTC_SDA))
+
+    waitms(END_MARKER_DELAY_MS)
+    debug("END_SESSION")
+
+PRI show_time(pLabel) | year, month, day, hour, minute, second, bOscStopped
+' Print the RTC's current time on one line, prefixed by a label.
+'
+' @param pLabel - Hub address of the zero-terminated line label
+
+' Local Variables:
+' @local year - Year, 2000..2099
+' @local month - Month, 1..12
+' @local day - Day of month, 1..31
+' @local hour - Hour, 0..23
+' @local minute - Minute, 0..59
+' @local second - Second, 0..59
+' @local bOscStopped - TRUE if the oscillator stopped since the time was last set (time suspect)
+
+    year, month, day, hour, minute, second, bOscStopped := rtc.read_time()
+    debug(zstr_(pLabel), " ", udec_(year), "-", udec_(month), "-", udec_(day), " ", udec_(hour), ":", udec_(minute), ":", udec_(second), " os=", udec_(flag_digit(bOscStopped)))
+
+PRI show_battery() | bBackupEnabled, bSwitchedOver, bBatteryLow
+' Print the RTC's battery switch-over state on one line.
+'
+
+' Local Variables:
+' @local bBackupEnabled - TRUE if battery switch-over is enabled (PM is not %111)
+' @local bSwitchedOver - TRUE if the clock has run on the battery since the flag was cleared
+' @local bBatteryLow - TRUE if the backup cell is low
+
+    bBackupEnabled, bSwitchedOver, bBatteryLow := rtc.battery_status()
+    debug("RTC_BATT backup=", udec_(flag_digit(bBackupEnabled)), " switched=", udec_(flag_digit(bSwitchedOver)), " low=", udec_(flag_digit(bBatteryLow)))
+
+PRI flag_digit(bFlag) : flagDigit
+' Map a TRUE/FALSE flag to the digit the host parser expects.
+'
+' @param bFlag - TRUE or FALSE
+' @returns flagDigit - FLAG_SET_DIGIT for TRUE, FLAG_CLEAR_DIGIT for FALSE
+
+    flagDigit := FLAG_CLEAR_DIGIT
+    if bFlag == TRUE
+        flagDigit := FLAG_SET_DIGIT
+
+CON ' ---- License ----
+
+{{
+ -----------------------------------------------------------------------------------------------
+  MIT License
+
+  Copyright (c) 2026 Stephen M Moraco
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+ -----------------------------------------------------------------------------------------------
+}}

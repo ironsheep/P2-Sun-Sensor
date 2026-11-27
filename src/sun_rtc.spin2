@@ -1,0 +1,294 @@
+'' =================================================================================================
+''
+''   File....... sun_rtc.spin2
+''   Purpose.... NXP PCF8523 real-time clock driver for the Parallax P2 RTC Add-on Board (#64013)
+''   Author..... Stephen M Moraco
+''   E-mail..... stephen@ironsheep.biz
+''   Started.... 26 NOV 2026
+''   Updated.... 26 NOV 2026
+''
+'' =================================================================================================
+
+{ Usage notes:
+
+    The project keeps the RTC in UTC, 24-hour mode. Years are 2000..2099.
+
+    PCF8523 behavior this driver accounts for:
+      -- At power-on its Control_3 PM bits are %111, which DISABLES battery switch-over. Until
+         set_time() (or enable_battery_backup()) writes PM = %000, the clock does not keep time
+         on the backup cell.
+      -- Seconds bit 7 (OS) is set when the oscillator has stopped since the time was last set;
+         read_time() returns it so callers can flag a clock that cannot be trusted.
+      -- set_time() holds the clock with STOP while it writes, which also clears the sub-second
+         prescaler, so the new time starts counting from a whole second when STOP is released.
+      -- Control_1 CAP_SEL (crystal load) is preserved as found; this driver never changes it.
+
+    Usage:
+      1. start(sclPin, sdaPin) and check for SUCCESS
+      2. read_time() for the current UTC time, or set_time() to set it
+}
+
+CON ' ---- Status Codes ----
+  {Spin2_Doc_CON}
+    SUCCESS         = 0                             ' the operation completed
+    E_NO_DEVICE     = -1                            ' no PCF8523 acknowledged its address
+
+CON ' ---- PCF8523 Registers ----
+
+    RTC_ADDR_W      = $D0                           ' 7-bit address $68, write
+    RTC_ADDR_R      = $D1                           ' 7-bit address $68, read
+
+    REG_CONTROL_1   = $00
+    REG_CONTROL_3   = $02
+    REG_SECONDS     = $03                           ' first of the seven time registers
+
+    CTRL1_STOP      = %0010_0000                    ' 1 = clock held, prescaler cleared
+    CTRL1_12_24     = %0000_1000                    ' 1 = 12-hour mode; this driver keeps it 0
+
+    CTRL3_PM_MASK   = %1110_0000                    ' power management (battery switch-over) mode
+    CTRL3_BSF       = %0000_1000                    ' battery switch-over has happened
+    CTRL3_BLF       = %0000_0100                    ' battery low
+
+    SECONDS_OS      = %1000_0000                    ' oscillator stopped since last set
+
+    ' Offsets of the time registers within one burst read or write, starting at REG_SECONDS:
+    '  TR_SECONDS  - 0, seconds (bit 7 is the OS flag)
+    '  TR_MINUTES  - 1, minutes
+    '  TR_HOURS    - 2, hours, 24-hour mode
+    '  TR_DAYS     - 3, day of month
+    '  TR_WEEKDAYS - 4, day of week, 0 = Sunday
+    '  TR_MONTHS   - 5, month
+    '  TR_YEARS    - 6, years since CENTURY_BASE
+    '  TIME_REG_COUNT - 7, the number of time registers
+    #0, TR_SECONDS, TR_MINUTES, TR_HOURS, TR_DAYS, TR_WEEKDAYS, TR_MONTHS, TR_YEARS, TIME_REG_COUNT
+
+    ' Bits of each time register that hold its BCD value
+    SECONDS_FIELD   = $7F
+    MINUTES_FIELD   = $7F
+    HOURS_FIELD     = $3F
+    DAYS_FIELD      = $3F
+    MONTHS_FIELD    = $1F
+
+CON ' ---- Calendar Arithmetic ----
+
+    CENTURY_BASE    = 2000                          ' the year a years-register value of 0 means
+    DECIMAL_BASE    = 10
+    BCD_TENS_SHIFT  = 4                             ' the tens digit sits in bits 7..4
+    BCD_UNITS_MASK  = $0F                           ' the units digit sits in bits 3..0
+    DAYS_PER_WEEK   = 7
+    LEAP_YEAR_EVERY = 4
+    YEARS_PER_CENTURY = 100
+    LEAP_CENTURY_EVERY = 400
+    MONTH_MARCH     = 3                             ' January and February count with the year before
+    FIRST_MONTH     = 1                             ' January; subtracted to index monthOffsets
+    ONE_REGISTER    = 1                             ' transfer count for a single-register access
+
+OBJ ' ---- Bus ----
+
+    i2c : "sun_i2c"
+
+DAT ' ---- Day-of-Week Table ----
+
+    ' Per-month offsets for Sakamoto's day-of-week method, January first
+    monthOffsets    BYTE    0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4
+
+PUB null()
+'' Mark this object as not a top-level program.
+''
+
+PUB start(sclPinNum, sdaPinNum) : status
+'' Set up the I2C bus and check that the RTC answers at its address.
+''
+'' @param sclPinNum - P2 pin wired to the board's SCL (base pin + 0)
+'' @param sdaPinNum - P2 pin wired to the board's SDA (base pin + 1)
+'' @returns status - SUCCESS if the PCF8523 acknowledged its address, else E_NO_DEVICE
+
+    status := E_NO_DEVICE
+    i2c.setup(sclPinNum, sdaPinNum)
+    i2c.start()
+    if i2c.write(RTC_ADDR_W) == i2c.ACK
+        status := SUCCESS
+    i2c.stop()
+
+PUB read_time() : year, month, day, hour, minute, second, bOscStopped | timeRegs[2]
+'' Read the current time in one burst, so all fields come from the same second.
+''
+'' @returns year - Year, 2000..2099
+'' @returns month - Month, 1..12
+'' @returns day - Day of month, 1..31
+'' @returns hour - Hour, 0..23
+'' @returns minute - Minute, 0..59
+'' @returns second - Second, 0..59
+'' @returns bOscStopped - TRUE if the oscillator stopped since the time was last set (time suspect)
+
+' Local Variables:
+' @local timeRegs - The seven time registers as read, one per byte
+
+    read_regs(REG_SECONDS, @timeRegs, TIME_REG_COUNT)
+    second := bcd_to_dec(timeRegs.byte[TR_SECONDS] & SECONDS_FIELD)
+    bOscStopped := (timeRegs.byte[TR_SECONDS] & SECONDS_OS) <> 0
+    minute := bcd_to_dec(timeRegs.byte[TR_MINUTES] & MINUTES_FIELD)
+    hour := bcd_to_dec(timeRegs.byte[TR_HOURS] & HOURS_FIELD)
+    day := bcd_to_dec(timeRegs.byte[TR_DAYS] & DAYS_FIELD)
+    month := bcd_to_dec(timeRegs.byte[TR_MONTHS] & MONTHS_FIELD)
+    year := CENTURY_BASE + bcd_to_dec(timeRegs.byte[TR_YEARS])
+
+PUB set_time(year, month, day, hour, minute, second) | ctrl1, timeRegs[2]
+'' Set the clock (UTC) and enable battery backup; the clock starts at the given second on return.
+''
+'' @param year - Year, 2000..2099
+'' @param month - Month, 1..12
+'' @param day - Day of month, 1..31
+'' @param hour - Hour, 0..23
+'' @param minute - Minute, 0..59
+'' @param second - Second, 0..59
+
+' Local Variables:
+' @local ctrl1 - Control_1 as found, with 24-hour mode selected
+' @local timeRegs - The seven time registers to write, one per byte
+
+    ctrl1 := read_reg(REG_CONTROL_1) & !CTRL1_12_24
+    write_reg(REG_CONTROL_1, ctrl1 | CTRL1_STOP)    ' hold the clock and clear the prescaler
+
+    timeRegs.byte[TR_SECONDS] := dec_to_bcd(second) ' writing seconds also clears OS
+    timeRegs.byte[TR_MINUTES] := dec_to_bcd(minute)
+    timeRegs.byte[TR_HOURS] := dec_to_bcd(hour)
+    timeRegs.byte[TR_DAYS] := dec_to_bcd(day)
+    timeRegs.byte[TR_WEEKDAYS] := weekday(year, month, day)
+    timeRegs.byte[TR_MONTHS] := dec_to_bcd(month)
+    timeRegs.byte[TR_YEARS] := dec_to_bcd(year - CENTURY_BASE)
+    write_regs(REG_SECONDS, @timeRegs, TIME_REG_COUNT)
+
+    enable_battery_backup()
+    write_reg(REG_CONTROL_1, ctrl1 & !CTRL1_STOP)   ' release: counting starts now
+
+PUB enable_battery_backup()
+'' Select battery switch-over standard mode with battery-low detection (PM = %000).
+''
+
+    write_reg(REG_CONTROL_3, read_reg(REG_CONTROL_3) & !CTRL3_PM_MASK)
+
+PUB battery_status() : bBackupEnabled, bSwitchedOver, bBatteryLow | ctrl3
+'' Report the battery switch-over configuration and flags.
+''
+'' @returns bBackupEnabled - TRUE if battery switch-over is enabled (PM is not %111)
+'' @returns bSwitchedOver - TRUE if the clock has run on the battery since the flag was cleared
+'' @returns bBatteryLow - TRUE if the backup cell is low
+
+' Local Variables:
+' @local ctrl3 - Control_3 as read
+
+    ctrl3 := read_reg(REG_CONTROL_3)
+    bBackupEnabled := (ctrl3 & CTRL3_PM_MASK) <> CTRL3_PM_MASK
+    bSwitchedOver := (ctrl3 & CTRL3_BSF) <> 0
+    bBatteryLow := (ctrl3 & CTRL3_BLF) <> 0
+
+PRI read_reg(regAddr) : regValue
+' Read one register.
+'
+' @param regAddr - Register address, $00..$13
+' @returns regValue - Register contents (bits 7..0)
+
+    regValue := 0
+    read_regs(regAddr, @regValue, ONE_REGISTER)
+
+PRI write_reg(regAddr, regValue)
+' Write one register.
+'
+' @param regAddr - Register address, $00..$13
+' @param regValue - Register contents (bits 7..0)
+
+    write_regs(regAddr, @regValue, ONE_REGISTER)
+
+PRI read_regs(regAddr, pDest, regCount) | regIdx
+' Read consecutive registers into bytes at pDest; the address auto-increments.
+'
+' @param regAddr - Register address, $00..$13
+' @param pDest - Hub address of regCount bytes to fill
+' @param regCount - Number of registers to transfer
+
+' Local Variables:
+' @local regIdx - Index of the register being transferred
+
+    i2c.start()
+    i2c.write(RTC_ADDR_W)
+    i2c.write(regAddr)
+    i2c.start()                                     ' repeated START
+    i2c.write(RTC_ADDR_R)
+    repeat regIdx from 0 to regCount - 1
+        byte[pDest][regIdx] := i2c.read((regIdx == regCount - 1) ? i2c.NAK : i2c.ACK)
+    i2c.stop()
+
+PRI write_regs(regAddr, pSrc, regCount) | regIdx
+' Write bytes from pSrc to consecutive registers; the address auto-increments.
+'
+' @param regAddr - Register address, $00..$13
+' @param pSrc - Hub address of regCount bytes to send
+' @param regCount - Number of registers to transfer
+
+' Local Variables:
+' @local regIdx - Index of the register being transferred
+
+    i2c.start()
+    i2c.write(RTC_ADDR_W)
+    i2c.write(regAddr)
+    repeat regIdx from 0 to regCount - 1
+        i2c.write(byte[pSrc][regIdx])
+    i2c.stop()
+
+PRI bcd_to_dec(bcdByte) : decValue
+' Convert a two-digit BCD byte to its decimal value.
+'
+' @param bcdByte - Two BCD digits, tens in bits 7..4 and units in bits 3..0
+' @returns decValue - The same number in decimal, 0..99
+
+    decValue := (bcdByte >> BCD_TENS_SHIFT) * DECIMAL_BASE + (bcdByte & BCD_UNITS_MASK)
+
+PRI dec_to_bcd(decValue) : bcdByte
+' Convert a decimal value to a two-digit BCD byte.
+'
+' @param decValue - The same number in decimal, 0..99
+' @returns bcdByte - Two BCD digits, tens in bits 7..4 and units in bits 3..0
+
+    bcdByte := (decValue / DECIMAL_BASE) << BCD_TENS_SHIFT | (decValue // DECIMAL_BASE)
+
+PRI weekday(year, month, day) : dayOfWeek
+' Compute the day of the week with Sakamoto's method.
+'
+' @param year - Year, 2000..2099
+' @param month - Month, 1..12
+' @param day - Day of month, 1..31
+' @returns dayOfWeek - Day of week, 0 = Sunday .. 6 = Saturday
+
+    if month < MONTH_MARCH
+        year--
+    dayOfWeek := (year + year / LEAP_YEAR_EVERY - year / YEARS_PER_CENTURY + year / LEAP_CENTURY_EVERY ...
+                  + monthOffsets[month - FIRST_MONTH] + day) // DAYS_PER_WEEK
+
+CON ' ---- License ----
+
+{{
+ -----------------------------------------------------------------------------------------------
+  MIT License
+
+  Copyright (c) 2026 Stephen M Moraco
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+ -----------------------------------------------------------------------------------------------
+}}
