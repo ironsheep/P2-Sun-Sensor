@@ -16,8 +16,9 @@
     results over debug() for capture on the host. Every reading carries its raw GIO, VIO and pin
     counts as well as microvolts, so curves can be refit later from the raw log.
 
-    Before each run, set the RUN SETUP constants: which sensor sits in which socket (the gain
-    test swaps them), and the load resistor fitted.
+    The run setup (which sensor sits in which socket, the load resistor fitted, and the run
+    length) comes from an object: bench_setup_defaults.spin2 when built by hand, or the
+    generated bench_setup_values.spin2 when tools/bench_run.py builds it with -D BENCH_GENERATED.
 
     Output lines (debug() groups digits with "_", so a host parser strips underscores):
       BENCH_HDR version=V clkfreq=F load_ohms=R samples=S period_ms=P rows=N
@@ -36,17 +37,6 @@
 CON ' ---- Timing ----
 
     _clkfreq        = 320_000_000                   ' project clock
-
-CON ' ---- Run Setup (edit before each run) ----
-
-    ' Sensor ID marked on the part in each socket; the gain test swaps parts between sockets
-    SENSOR_ID_A     = 1
-    SENSOR_ID_B     = 2
-    SENSOR_ID_C     = 3
-    SENSOR_ID_REF   = 4
-
-    LOAD_OHMS       = 220                           ' load resistor fitted on every channel
-    RUN_SECONDS     = 60                            ' how long to stream before ending the session
 
 CON ' ---- Channels and Pins ----
 
@@ -71,7 +61,7 @@ CON ' ---- Sampling ----
     SAMPLES_PER_SOURCE = 64                         ' conversions averaged per GIO, VIO and pin read
     ROW_PERIOD_MS   = 1_000                         ' one row per second; waitct limits this to 6.7 s at 320 MHz
     MS_PER_SECOND   = 1_000
-    ROW_COUNT       = RUN_SECONDS * MS_PER_SECOND / ROW_PERIOD_MS
+    ROW_COUNT       = setup.RUN_SECONDS * MS_PER_SECOND / ROW_PERIOD_MS
     FIRST_ROW       = 1
 
     ' pnut-term-ts stops logging when it sees the end marker and was seen to cut off the line
@@ -86,12 +76,17 @@ OBJ ' ---- Objects ----
     adc : "sun_adc"
     rtc : "sun_rtc"
     ver : "sun_version"
+#ifdef BENCH_GENERATED
+    setup : "bench_setup_values"                    ' generated per step by tools/bench_run.py
+#else
+    setup : "bench_setup_defaults"                  ' defaults for a hand build
+#endif
 
 DAT ' ---- Channel Table ----
 
     ' Pin and sensor ID of each channel, indexed by CH_A .. CH_REF
     channelPins     BYTE    SOCKET_A_PIN, SOCKET_B_PIN, SOCKET_C_PIN, REFERENCE_PIN
-    sensorIds       BYTE    SENSOR_ID_A, SENSOR_ID_B, SENSOR_ID_C, SENSOR_ID_REF
+    sensorIds       BYTE    setup.SENSOR_ID_A, setup.SENSOR_ID_B, setup.SENSOR_ID_C, setup.SENSOR_ID_REF
 
 PUB main() | rowNum, nextRowCt
 '' Stream ROW_COUNT timestamped readings of every channel, then end the session.
@@ -121,7 +116,7 @@ PRI show_header() | chanIdx
 ' Local Variables:
 ' @local chanIdx - Index of the channel being described
 
-    debug("BENCH_HDR version=", zstr_(ver.version_string()), " clkfreq=", udec_(clkfreq), " load_ohms=", udec_(LOAD_OHMS), " samples=", udec_(SAMPLES_PER_SOURCE), " period_ms=", udec_(ROW_PERIOD_MS), " rows=", udec_(ROW_COUNT))
+    debug("BENCH_HDR version=", zstr_(ver.version_string()), " clkfreq=", udec_(clkfreq), " load_ohms=", udec_(setup.LOAD_OHMS), " samples=", udec_(SAMPLES_PER_SOURCE), " period_ms=", udec_(ROW_PERIOD_MS), " rows=", udec_(ROW_COUNT))
     repeat chanIdx from CH_A to CH_REF
         if chanIdx == CH_REF
             debug("BENCH_CHANNEL ", udec_(chanIdx), ",", udec_(channelPins[chanIdx]), ",", udec_(sensorIds[chanIdx]), ",reference")

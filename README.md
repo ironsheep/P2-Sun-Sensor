@@ -105,6 +105,8 @@ The **P2 RTC Add-on Board** plugs into the accessory header that starts at P16. 
 | **src/sun_rtc.spin2** | Object: PCF8523 real-time clock driver | used by the programs above |
 | **src/sun_i2c.spin2** | Object: minimal I2C bus master for the RTC | used by **sun_rtc** |
 | **src/sun_version.spin2** | Object: the firmware version, recorded in one place | used by every program |
+| **src/bench_setup_defaults.spin2** | Object: the bench run setup for a hand build | used by **sun_bench** |
+| **tools/bench_run.py** | Runs a bench test step by step and saves each step's log | dry runs only; not yet run on hardware |
 | **tools/rtc_set_time.py** | Sets the RTC from this computer's clock and reports the error | **WORKING** |
 | **tools/sun_version.py** | Reads the firmware version for host tools | **WORKING** |
 | **tools/check_style.sh** | Checks every Spin2 source against our coding standard | **WORKING** |
@@ -140,7 +142,19 @@ On my Mac the clock lands within about 0.1 second of the computer's time. With i
 
 ### A bench session
 
-Before each run, edit the **Run Setup** block at the top of **src/sun_bench.spin2**: which sensor is in which socket (the gain test swaps them between sockets), the load resistor fitted, and how long to run. Then compile and run it as above. Each sample produces one `BENCH_ROW` line (UTC time and elapsed milliseconds) and one `BENCH_CH` line per channel, carrying microvolts plus the raw ADC counts, so curves can be refit later from the raw log.
+**tools/bench_run.py** runs a characterization test one short capture at a time. Before each step it tells you what to set up (cover the sensors, turn the fixture to the next angle, swap sensors between sockets) and waits for Enter. Then it builds **src/sun_bench.spin2** with that step's setup, runs it, and saves the log under **data/** with a record of the step:
+
+```bash
+# from the top of the repository; IDs are the sensors in sockets A, B, C and the reference
+tools/bench_run.py dark  --sensors 1,2,3,4 --load-ohms 220     # all four capped
+tools/bench_run.py gain  --sensors 1,2,3,4                     # test sensors rotate through the sockets
+tools/bench_run.py sweep --sensors 1,2,3,4 --plane 0           # -80 to +80 degrees in 10 degree steps
+tools/bench_run.py screen                                      # 0 and 60 degrees for each set you name
+```
+
+Each step resets the P2, so the tool first asks whether the board is free. `--dry-run` builds every step without loading anything.
+
+Each sample produces one `BENCH_ROW` line (UTC time and elapsed milliseconds) and one `BENCH_CH` line per channel, carrying microvolts plus the raw ADC counts, so curves can be refit later from the raw log. To build **sun_bench** by hand, edit the defaults in **src/bench_setup_defaults.spin2**.
 
 ## Known Issues
 

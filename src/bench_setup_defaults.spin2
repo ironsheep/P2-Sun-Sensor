@@ -1,0 +1,63 @@
+'' =================================================================================================
+''
+''   File....... bench_setup_defaults.spin2
+''   Purpose.... Default run setup for sun_bench.spin2 when it is built by hand
+''   Author..... Stephen M Moraco
+''   E-mail..... stephen@ironsheep.biz
+''   Started.... 26 NOV 2026
+''   Updated.... 26 NOV 2026
+''
+'' =================================================================================================
+
+{ Usage notes:
+
+    sun_bench.spin2 reads its run setup from this object when built by hand:
+      pnut-ts -d sun_bench.spin2
+
+    tools/bench_run.py instead writes the setup for each step into the generated, git-ignored
+    bench_setup_values.spin2 and builds with -D BENCH_GENERATED, so nothing here needs editing
+    between runs. Both files define the same constants.
+}
+
+CON ' ---- Run Setup ----
+  {Spin2_Doc_CON}
+    ' Sensor ID marked on the part in each socket; the gain test swaps parts between sockets
+    SENSOR_ID_A     = 1
+    SENSOR_ID_B     = 2
+    SENSOR_ID_C     = 3
+    SENSOR_ID_REF   = 4
+
+    LOAD_OHMS       = 220                           ' load resistor fitted on every channel
+    RUN_SECONDS     = 60                            ' how long to stream before ending the session
+
+PUB null()
+'' Mark this object as not a top-level program.
+''
+
+CON ' ---- License ----
+
+{{
+ -----------------------------------------------------------------------------------------------
+  MIT License
+
+  Copyright (c) 2026 Iron Sheep Productions, LLC
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+ -----------------------------------------------------------------------------------------------
+}}
