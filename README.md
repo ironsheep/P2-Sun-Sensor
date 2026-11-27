@@ -107,6 +107,8 @@ The **P2 RTC Add-on Board** plugs into the accessory header that starts at P16. 
 | **src/sun_version.spin2** | Object: the firmware version, recorded in one place | used by every program |
 | **src/bench_setup_defaults.spin2** | Object: the bench run setup for a hand build | used by **sun_bench** |
 | **tools/bench_run.py** | Runs a bench test step by step and saves each step's log | dry runs only; not yet run on hardware |
+| **tools/bench_analyze.py** | Reports dark offsets, gains, angular response and rejection flags | tested on synthetic logs; no real data yet |
+| **tools/bench_log.py** | Reads a **sun_bench** log for the host tools | tested on synthetic logs |
 | **tools/rtc_set_time.py** | Sets the RTC from this computer's clock and reports the error | **WORKING** |
 | **tools/sun_version.py** | Reads the firmware version for host tools | **WORKING** |
 | **tools/check_style.sh** | Checks every Spin2 source against our coding standard | **WORKING** |
@@ -155,6 +157,25 @@ tools/bench_run.py screen                                      # 0 and 60 degree
 Each step resets the P2, so the tool first asks whether the board is free. `--dry-run` builds every step without loading anything.
 
 Each sample produces one `BENCH_ROW` line (UTC time and elapsed milliseconds) and one `BENCH_CH` line per channel, carrying microvolts plus the raw ADC counts, so curves can be refit later from the raw log. To build **sun_bench** by hand, edit the defaults in **src/bench_setup_defaults.spin2**.
+
+### Analyzing a session
+
+**tools/bench_analyze.py** turns a session into a report and CSV tables, written into the session's folder:
+
+```bash
+# always pass a dark session: the offset belongs to each pin, and it matters most at wide angles
+tools/bench_analyze.py data/<gain session>  --dark data/<dark session>
+tools/bench_analyze.py data/<sweep 1> data/<sweep 2> --dark data/<dark session>   # also compares the runs
+```
+
+| Test | What the report gives you |
+|---|---|
+| dark | each pin's offset (mean and spread) |
+| gain | each sensor's gain and each socket's factor, separated using the socket swaps |
+| sweep | response at each angle normalized to 0 degrees, against cos(angle); half-sensitivity angle on each side; a +/- symmetry check |
+| screen | each part's 60/0 ratio against the batch (cos 60 = 0.5), and its gain |
+
+Every reading is divided by the reference channel first, so passing clouds cancel. The report ends with its **rejection flags**: asymmetric response, readings that do not repeat between runs, and screening outliers. Gain differences are not flagged, because calibration corrects them.
 
 ## Known Issues
 
