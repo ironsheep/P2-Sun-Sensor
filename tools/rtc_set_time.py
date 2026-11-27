@@ -26,6 +26,8 @@ import subprocess
 import sys
 import time
 
+from sun_version import VersionError, firmware_version
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SRC = REPO / "src"
 LOGS = SRC / "logs"
@@ -38,6 +40,8 @@ LINE_RE = re.compile(r"(RTC_BEFORE|RTC_NOW)\s+([\d_]+)-(\d+)-(\d+)\s+(\d+):(\d+)
 # pnut-term-ts stamps each logged line with the host's local time: [2026-11-26T17:32:01.900]
 STAMP_RE = re.compile(r"^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)\].*RTC_NOW", re.MULTILINE)
 BATT_RE = re.compile(r"RTC_BATT\s+backup=(\d)\s+switched=(\d)\s+low=(\d)")
+# the P2 program's first line: "rtc_set_time v0.1.0"
+RUN_VERSION_RE = re.compile(r"rtc_set_time v(\d+\.\d+\.\d+)")
 
 
 def write_values(target: dt.datetime) -> None:
@@ -98,6 +102,12 @@ def main() -> None:
     parser.add_argument("-p", "--port", help="USB serial device node, passed to pnut-term-ts -p")
     args = parser.parse_args()
 
+    try:
+        source_version = firmware_version()
+    except (OSError, VersionError) as err:
+        sys.exit(f"rtc_set_time: {err}")
+    print(f"firmware     v{source_version} (src/sun_version.spin2)")
+
     if args.check:
         write_values(dt.datetime.now(dt.timezone.utc).replace(microsecond=0))  # unused, keeps the build whole
         compile_top(read_only=True)
@@ -117,6 +127,12 @@ def main() -> None:
     stamp = STAMP_RE.search(text)
     if "RTC_ERROR" in text or "RTC_NOW" not in times or not stamp:
         sys.exit("RTC did not answer; see the newest log in src/logs")
+
+    ran = RUN_VERSION_RE.search(text)
+    if not ran:
+        print("warning      the run did not report its firmware version")
+    elif ran.group(1) != source_version:
+        print(f"warning      the board ran v{ran.group(1)}, but the source is v{source_version}")
 
     before, before_os = times.get("RTC_BEFORE", (None, 0))
     rtc_now, now_os = times["RTC_NOW"]
